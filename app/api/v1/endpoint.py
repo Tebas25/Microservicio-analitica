@@ -2,7 +2,11 @@ from fastapi import APIRouter, Depends
 
 from app.repositories.eventos_repo import EventRepository
 from app.services.transaccion_service import TransactionsService
-from app.schemas.transacciones_dto import TransactionsDTO
+from app.schemas.transacciones_dto import (
+    TransactionsDTO,
+    TransactionsDashboardDTO,
+    TransactionsPageDTO,
+)
 from app.services.evento_service import EventService
 from app.schemas.eventos_dto import EventsDTO, EventosResponseDTO, TipoEvento
 from app.schemas.dashboard_response_dto import DashboardSummaryResponseDTO
@@ -14,11 +18,18 @@ from app.api.dependencies import (
 )
 
 from typing import Optional
-from datetime import datetime
+from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 router = APIRouter()
+
+
+def _as_utc(value: Optional[datetime]) -> Optional[datetime]:
+    """Si la fecha llega sin zona horaria se asume UTC."""
+    if value is not None and value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value
 
 
 @router.post("/transactions", status_code=201)
@@ -54,6 +65,39 @@ async def obtain_drinks_ranking(
     service: TransactionsService = Depends(get_transaction_service),
 ) -> list:
     return await service.obtain_drink_ranking(event_id, cobot_id)
+
+
+@router.get("/transactions/dashboard", response_model=TransactionsDashboardDTO)
+async def obtain_transactions_dashboard(
+    cobot_id: str = Query(...),
+    fecha_inicio: datetime = Query(...),
+    fecha_fin: datetime = Query(...),
+    # Nombre IANA ("America/Guayaquil"): los días y horas se agrupan en esa zona.
+    tz: str = Query("America/Guayaquil", pattern=r"^[A-Za-z0-9_+\-/]{1,64}$"),
+    service: TransactionsService = Depends(get_transaction_service),
+):
+    fecha_inicio = _as_utc(fecha_inicio)
+    fecha_fin = _as_utc(fecha_fin)
+    if fecha_inicio > fecha_fin:
+        raise HTTPException(
+            status_code=422,
+            detail="fecha_inicio no puede ser posterior a fecha_fin",
+        )
+    return await service.obtain_dashboard(cobot_id, fecha_inicio, fecha_fin, tz)
+
+
+@router.get("/get-transactions", response_model=TransactionsPageDTO)
+async def list_transactions(
+    cobot_id: str = Query(...),
+    fecha_inicio: Optional[datetime] = Query(None),
+    fecha_fin: Optional[datetime] = Query(None),
+    skip: int = Query(0, ge=0),
+    limit: int = Query(15, ge=1, le=100),
+    service: TransactionsService = Depends(get_transaction_service),
+):
+    return await service.get_transactions_page(
+        cobot_id, _as_utc(fecha_inicio), _as_utc(fecha_fin), skip, limit
+    )
 
 
 @router.get("/get-events", response_model=list[EventosResponseDTO])
